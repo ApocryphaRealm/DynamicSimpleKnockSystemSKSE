@@ -8,6 +8,11 @@ Written as changes happen, not reconstructed afterwards (rule 61). Each version 
 * **failed** - built but crashed or malfunctioned; the number was reclaimed
 * **scratch** - a hypothesis-test build that never held a real number
 
+## 1.3.6 - 2026-12-11 - untested
+
+### Fixed
+- Pick the lock could close the knock box only for the box to come straight back, so the lock could never be picked (reported on Nexus). Knock let the game have the door only for the instant of the pick itself; anything that activated the door a moment later - the choice box a perk adds to locked doors (Ordinator's Bypass Lock and the like), a lockpicking mod's script, or a quick second press - was taken as a new press and opened the knock box again. After Pick the lock, the door now stays with the game for 3 seconds of play time (time in a menu, such as the perk's choice box or the lockpicking menu, does not count), and the box offered after a refusal no longer pops up over a pick. The log says when a press or activation goes to the game inside that window.
+
 ## 1.3.5 - 2026-11-24 - working
 
 ### Fixed

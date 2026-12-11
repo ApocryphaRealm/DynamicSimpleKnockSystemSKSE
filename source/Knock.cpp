@@ -272,7 +272,14 @@ namespace knock
 		std::unordered_set<RE::FormID> g_foreignPromptLogged;
 		RE::FormID g_choiceDoor = 0;    // the door the choice box is open for
 		std::vector<Act> g_buttons;     // what each button of the open box does
-		RE::FormID g_passDoor = 0;      // the next Activate on this door goes to the game untouched
+		// 1.3.6 (Nexus 181500060: Pick the lock closed the box and the box came back). After Pick the lock, every activation of
+		// this door by the player goes to the game untouched for kPassWindow seconds of PLAY time (a pausing menu - the perk's
+		// activate-choice box, the lockpicking menu - stops the count), not only during PassToGame's own call: the engine's perk
+		// choice box (Ordinator's Bypass Lock) is answered frames later and runs the door's Activate then, and a perk script's
+		// Activate or a quick second press arrives later too. Each of those used to open the knock box again.
+		RE::FormID g_passDoor = 0;      // activations of this door go to the game untouched while g_passLeft > 0
+		float g_passLeft = 0.0F;        // play seconds left in the pass window
+		constexpr float kPassWindow = 3.0F;
 		RE::FormID g_choiceRunDoor = 0; // the door a perk's activate-choice box is answering for, while it answers (ActivateChoiceHooks)
 		bool g_simpleActivate = false;
 		RE::BGSSoundDescriptorForm* g_knockSound = nullptr;   // [Sound] sKnockSound, played in iKnockSound "full"
@@ -1137,6 +1144,7 @@ namespace knock
 		};
 		std::optional<PendingAnswer> g_answer;
 		void TickPendingAnswer(RE::PlayerCharacter* a_player, float a_delta);   // defined after Attempt
+		void TickPass(float a_delta);                                            // defined with PassToGame
 
 		// Plays a sound descriptor at the door, following it. `a_what` names it in the log. `a_seconds` gets the sound's length
 		// as the audio manager reports it (0 when it reports none).
@@ -1241,6 +1249,7 @@ namespace knock
 				ApplyDoorName();
 				TickWoodKnock(a_this, a_delta);
 				TickPendingAnswer(a_this, a_delta);
+				TickPass(a_delta);
 			}
 			static inline REL::Relocation<decltype(Update)> _Update;
 		};
@@ -1590,7 +1599,7 @@ namespace knock
 				auto* tasks = SKSE::GetTaskInterface();
 				if (!tasks) { return; }
 				tasks->AddTask([a_door]() {
-					if (!RefusalActive(a_door) || g_choiceDoor) { return; }
+					if (!RefusalActive(a_door) || g_choiceDoor || g_passDoor == a_door) { return; }  // 1.3.6: not over a pick
 					auto* ui = RE::UI::GetSingleton();
 					if (!ui || ui->GameIsPaused() || ui->IsMenuOpen(RE::MessageBoxMenu::MENU_NAME) || ui->IsMenuOpen(RE::DialogueMenu::MENU_NAME)) { return; }
 					auto* player = RE::PlayerCharacter::GetSingleton();
@@ -1848,6 +1857,7 @@ namespace knock
 			auto* player = RE::PlayerCharacter::GetSingleton();
 			if (!a_door || !player) { return; }
 			g_passDoor = a_door->GetFormID();
+			g_passLeft = kPassWindow;
 			auto* pick = RE::CrosshairPickData::GetSingleton();
 			const auto target = pick ? reinterpret_cast<const RE::ObjectRefHandle*>(reinterpret_cast<std::uintptr_t>(pick) + 0x4)->get() : RE::NiPointer<RE::TESObjectREFR>();
 			if (target && target.get() == a_door)
@@ -1860,7 +1870,33 @@ namespace knock
 				Event(std::format("pick: {:08X} is not under the crosshair; the door's own activation", a_door->GetFormID()));
 				a_door->ActivateRef(player, 0, nullptr, 1, false);
 			}
-			g_passDoor = 0;
+			// The pass stays open (TickPass closes it): what the game or a perk does with this door next is the game's.
+			Event(std::format("pick: {:08X} pass window open for {:.1f} s of play time", a_door->GetFormID(), kPassWindow));
+		}
+
+		// True for the door Pick the lock handed to the game, while its pass window is open. Called once per press or
+		// activation (never per frame), so each is logged.
+		bool Passed(RE::FormID a_id, const char* a_where)
+		{
+			if (!a_id || a_id != g_passDoor) { return false; }
+			Event(std::format("{} on {:08X} inside the pass window ({:.2f} s left): to the game", a_where, a_id, g_passLeft));
+			return true;
+		}
+
+		// Counts the pass window down in play time only: while a pausing menu is up (the perk's choice box, the lockpicking
+		// menu, any message box) the window holds.
+		void TickPass(float a_delta)
+		{
+			if (!g_passDoor) { return; }
+			auto* ui = RE::UI::GetSingleton();
+			if (ui && (ui->GameIsPaused() || ui->IsMenuOpen(RE::MessageBoxMenu::MENU_NAME) || ui->IsMenuOpen(RE::LockpickingMenu::MENU_NAME))) { return; }
+			g_passLeft -= a_delta;
+			if (g_passLeft <= 0.0F)
+			{
+				Event(std::format("pick: pass window on {:08X} closed", g_passDoor));
+				g_passDoor = 0;
+				g_passLeft = 0.0F;
+			}
 		}
 
 		void Run(RE::FormID a_id, Act a_act)
@@ -1968,7 +2004,8 @@ namespace knock
 			{
 				if (a_activator && a_activator->IsPlayerRef()) { UnlockWayOut(a_target); }
 				const RE::FormID id = a_target ? a_target->GetFormID() : 0;
-				if (a_target && a_activator && a_activator->IsPlayerRef() && id != g_passDoor && (id == g_promptDoor || id == g_choiceRunDoor))
+				if (a_target && a_activator && a_activator->IsPlayerRef() && (id == g_promptDoor || id == g_choiceRunDoor) &&
+					!Passed(id, id == g_choiceRunDoor ? "the perk choice box's activation" : "activation"))
 				{
 					Home home;
 					if (Classify(a_target, home) == Verdict::kHome &&
@@ -2064,9 +2101,9 @@ namespace knock
 				const auto target = pick ? reinterpret_cast<const RE::ObjectRefHandle*>(reinterpret_cast<std::uintptr_t>(pick) + 0x4)->get() : RE::NiPointer<RE::TESObjectREFR>();
 				if (!target) { return false; }
 				const RE::FormID id = target->GetFormID();
-				if (id == g_passDoor) { return false; }
 				auto* base = target->GetBaseObject();
 				if (!base || !base->Is(RE::FormType::Door)) { return false; }
+				if (Passed(id, "the Activate button")) { return false; }
 				Home home;
 				const auto verdict = Classify(target.get(), home);
 				if (verdict != Verdict::kHome)
@@ -2339,6 +2376,7 @@ namespace knock
 		g_choiceDoor = 0;
 		g_buttons.clear();
 		g_passDoor = 0;
+		g_passLeft = 0.0F;
 		g_choiceRunDoor = 0;
 		g_voiceVolume = {};
 		g_refusal = {};
