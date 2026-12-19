@@ -8,7 +8,7 @@ Written as changes happen, not reconstructed afterwards (rule 61). Each version 
 * **failed** - built but crashed or malfunctioned; the number was reclaimed
 * **scratch** - a hypothesis-test build that never held a real number
 
-## 1.3.7 - 2026-12-19 - untested
+## 1.3.7 - 2026-12-19 - working
 
 ### Fixed
 - The answer's subtitle goes away when the line is over. It stayed for about three minutes and came back on screen whenever you walked past the door
