@@ -935,12 +935,28 @@ namespace knock
 			return std::chrono::milliseconds(2500 + std::min<std::size_t>(a_letters, 300) * 85);
 		}
 
+		// Takes the shown line off the screen. Removing the entry is not enough: nothing then tells the HUD, and the text stays
+		// (seen in game 2026-12-19, 15 s after the entry had gone). This is the message the game's own KillSubtitles sends,
+		// without the rest of it, which would also drop the lines of everybody else who is talking.
+		void HideShownSubtitle()
+		{
+			auto* queue = RE::UIMessageQueue::GetSingleton();
+			auto* names = RE::InterfaceStrings::GetSingleton();
+			auto* data = queue && names ? static_cast<RE::HUDData*>(queue->CreateUIMessageData(names->hudData)) : nullptr;
+			if (!data) { return; }
+			constexpr std::uint32_t kSubtitleHide = 6;
+			static_assert(sizeof(data->type) == sizeof(kSubtitleHide));
+			std::memcpy(static_cast<void*>(&data->type), &kSubtitleHide, sizeof(kSubtitleHide));
+			queue->AddMessage(names->hudMenu, RE::UI_MESSAGE_TYPE::kUpdate, data);
+		}
+
 		void EndSpokenSubtitles(RE::FormID a_door)
 		{
 			auto* manager = RE::SubtitleManager::GetSingleton();
 			if (!manager) { return; }
 			const auto now = std::chrono::steady_clock::now();
 			std::vector<TimedLine> still;
+			bool ended = false;
 			RE::BSSpinLockGuard guard(manager->lock);
 			for (auto it = manager->subtitles.begin(); it != manager->subtitles.end();)
 			{
@@ -955,12 +971,24 @@ namespace knock
 				if (now - line.since >= LineTime(line.text.size()))
 				{
 					++g_subtitlesEnded;
+					ended = true;
 					logger::info("door {:08X}: subtitle taken down after its line ({} letters)", a_door, line.text.size());
 					it = manager->subtitles.erase(it);
 					continue;
 				}
 				still.push_back(std::move(line));
 				++it;
+			}
+			if (ended && still.empty())
+			{
+				// The line on screen is the door's, or nobody's: hidden. Somebody else's stays; the game goes on handling it.
+				auto shown = manager->currentSpeaker.get();
+				const bool others = shown && shown->GetFormID() != a_door && !manager->subtitles.empty();
+				if (!others)
+				{
+					HideShownSubtitle();
+					manager->currentSpeaker = RE::ObjectRefHandle();
+				}
 			}
 			g_doorLines = std::move(still);
 		}
