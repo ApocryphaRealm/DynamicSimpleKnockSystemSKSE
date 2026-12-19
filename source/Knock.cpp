@@ -916,6 +916,55 @@ namespace knock
 			return false;
 		}
 
+		// THE ANSWER'S SUBTITLE GOES WHEN THE LINE IS OVER (Yapcop2, Nexus, 2026-11; test 7fd7: it stayed about three minutes).
+		// The game takes a subtitle down when its speaker stops talking, and a door never talks, so the entry only went with
+		// some far later clean-up - and came back on screen every time the player walked past the door. Each of the door's
+		// entries is timed from the frame it is first seen and removed once the line has had time to be spoken and read. The
+		// time comes from the text (the voice's own length is not given back by Say): about twelve letters a second, slower
+		// than the voices speak, plus a little.
+		struct TimedLine
+		{
+			std::string text;
+			std::chrono::steady_clock::time_point since;
+		};
+		std::vector<TimedLine> g_doorLines;   // the watched door's lines now in SubtitleManager
+		std::uint32_t g_subtitlesEnded = 0;
+
+		std::chrono::milliseconds LineTime(std::size_t a_letters)
+		{
+			return std::chrono::milliseconds(2500 + std::min<std::size_t>(a_letters, 300) * 85);
+		}
+
+		void EndSpokenSubtitles(RE::FormID a_door)
+		{
+			auto* manager = RE::SubtitleManager::GetSingleton();
+			if (!manager) { return; }
+			const auto now = std::chrono::steady_clock::now();
+			std::vector<TimedLine> still;
+			RE::BSSpinLockGuard guard(manager->lock);
+			for (auto it = manager->subtitles.begin(); it != manager->subtitles.end();)
+			{
+				auto ref = it->speaker.get();
+				if (!ref || ref->GetFormID() != a_door) { ++it; continue; }
+				const char* raw = it->subtitle.c_str();
+				TimedLine line{ raw ? raw : "", now };
+				for (const auto& known : g_doorLines)
+				{
+					if (known.text == line.text) { line.since = known.since; break; }
+				}
+				if (now - line.since >= LineTime(line.text.size()))
+				{
+					++g_subtitlesEnded;
+					logger::info("door {:08X}: subtitle taken down after its line ({} letters)", a_door, line.text.size());
+					it = manager->subtitles.erase(it);
+					continue;
+				}
+				still.push_back(std::move(line));
+				++it;
+			}
+			g_doorLines = std::move(still);
+		}
+
 		// Each frame while a door is watched: named while a subtitle from it is up (again after a save took the name off),
 		// its own name back once none is left. The first frames after the Say may come before the game adds the subtitle, so
 		// the watch only ends on an empty list once the subtitle has been seen, or after 10 s without one.
@@ -924,6 +973,7 @@ namespace knock
 			if (!g_doorName.door) { return; }
 			auto* door = RE::TESForm::LookupByID<RE::TESObjectREFR>(g_doorName.door);
 			if (!door) { g_doorName = {}; return; }
+			EndSpokenSubtitles(g_doorName.door);
 			if (HasSubtitleFrom(g_doorName.door))
 			{
 				g_doorSubtitleSeen = true;
